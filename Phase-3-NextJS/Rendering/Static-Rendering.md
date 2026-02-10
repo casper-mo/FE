@@ -1,0 +1,303 @@
+# Static Rendering (SSG)
+
+## Overview
+
+Static rendering is the **default rendering mode** in Next.js App Router. Pages are rendered at **build time** and served as static HTML. This is the fastest rendering strategy because pages are pre-built and can be served from a CDN.
+
+> [!info] Default Behavior
+> In Next.js App Router, routes are **statically rendered by default** unless you use dynamic functions or opt out explicitly.
+
+---
+
+## When Pages Are Statically Rendered
+
+A page is statically rendered when:
+- It does **not** use dynamic functions (`cookies()`, `headers()`, `searchParams`)
+- All `fetch()` calls use `cache: 'force-cache'` (the default)
+- No `export const dynamic = 'force-dynamic'` is set
+- No uncached data fetching occurs
+
+```tsx
+// app/about/page.tsx — Statically rendered ✅
+export default function AboutPage() {
+  return (
+    <div>
+      <h1>About Us</h1>
+      <p>This page is rendered at build time.</p>
+    </div>
+  );
+}
+```
+
+```tsx
+// app/posts/page.tsx — Also statically rendered ✅
+async function getPosts() {
+  const res = await fetch("https://api.example.com/posts", {
+    cache: "force-cache", // default — cached at build time
+  });
+  return res.json();
+}
+
+export default async function PostsPage() {
+  const posts = await getPosts();
+
+  return (
+    <ul>
+      {posts.map((post: { id: string; title: string }) => (
+        <li key={post.id}>{post.title}</li>
+      ))}
+    </ul>
+  );
+}
+```
+
+---
+
+## `generateStaticParams`
+
+For **dynamic routes** (routes with `[slug]`, `[id]`, etc.), use `generateStaticParams` to tell Next.js which paths to pre-render at build time.
+
+> [!tip] This is the App Router equivalent of `getStaticPaths` in the Pages Router.
+
+### Basic Usage
+
+```tsx
+// app/blog/[slug]/page.tsx
+
+interface Post {
+  slug: string;
+  title: string;
+  content: string;
+}
+
+// Generate static paths at build time
+export async function generateStaticParams() {
+  const res = await fetch("https://api.example.com/posts");
+  const posts: Post[] = await res.json();
+
+  return posts.map((post) => ({
+    slug: post.slug,
+  }));
+}
+
+// Page component receives params
+export default async function BlogPost({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}) {
+  const { slug } = await params;
+  const res = await fetch(`https://api.example.com/posts/${slug}`);
+  const post: Post = await res.json();
+
+  return (
+    <article>
+      <h1>{post.title}</h1>
+      <div>{post.content}</div>
+    </article>
+  );
+}
+```
+
+### Multiple Dynamic Segments
+
+```tsx
+// app/shop/[category]/[product]/page.tsx
+
+export async function generateStaticParams() {
+  const products = await fetch("https://api.example.com/products").then((r) =>
+    r.json()
+  );
+
+  return products.map((product: { category: string; slug: string }) => ({
+    category: product.category,
+    product: product.slug,
+  }));
+}
+
+export default async function ProductPage({
+  params,
+}: {
+  params: Promise<{ category: string; product: string }>;
+}) {
+  const { category, product } = await params;
+  // Fetch and render product...
+  return <div>{`${category} / ${product}`}</div>;
+}
+```
+
+### Catch-All Segments
+
+```tsx
+// app/docs/[...slug]/page.tsx
+
+export async function generateStaticParams() {
+  return [
+    { slug: ["getting-started"] },
+    { slug: ["guides", "routing"] },
+    { slug: ["guides", "data-fetching"] },
+    { slug: ["api", "reference"] },
+  ];
+}
+
+export default async function DocPage({
+  params,
+}: {
+  params: Promise<{ slug: string[] }>;
+}) {
+  const { slug } = await params;
+  const path = slug.join("/");
+  return <div>Doc: {path}</div>;
+}
+```
+
+---
+
+## Build-Time Data Fetching
+
+During `next build`, statically rendered pages fetch their data once and generate HTML files.
+
+```tsx
+// app/products/page.tsx
+async function getProducts() {
+  // This fetch runs at BUILD TIME
+  const res = await fetch("https://api.example.com/products", {
+    cache: "force-cache",
+  });
+
+  if (!res.ok) throw new Error("Failed to fetch products");
+  return res.json();
+}
+
+export default async function ProductsPage() {
+  const products = await getProducts();
+
+  return (
+    <div>
+      <h1>Products</h1>
+      <ul>
+        {products.map((p: { id: string; name: string; price: number }) => (
+          <li key={p.id}>
+            {p.name} — ${p.price}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+```
+
+> [!note] Build Output
+> After `next build`, you'll see routes marked as `○` (static) in the build output:
+> ```
+> Route (app)                    Size     First Load JS
+> ○ /about                       1.2 kB   85 kB
+> ○ /products                    2.1 kB   86 kB
+> ● /blog/[slug]                 1.5 kB   85 kB
+> ```
+> - `○` = Static (prerendered as static HTML)
+> - `●` = SSG (uses `generateStaticParams`)
+
+---
+
+## `dynamicParams` Configuration
+
+Control what happens when a user visits a path that wasn't generated by `generateStaticParams`.
+
+```tsx
+// app/blog/[slug]/page.tsx
+
+// Default: true — unknown slugs are dynamically rendered on-demand
+export const dynamicParams = true;
+
+// Set to false — unknown slugs return 404
+// export const dynamicParams = false;
+
+export async function generateStaticParams() {
+  return [{ slug: "hello-world" }, { slug: "nextjs-guide" }];
+}
+```
+
+| `dynamicParams` | Behavior for unlisted paths                        |
+| --------------- | -------------------------------------------------- |
+| `true` (default)| Rendered on-demand at request time, then cached     |
+| `false`         | Returns 404 for paths not in `generateStaticParams` |
+
+---
+
+## Static Rendering with Metadata
+
+```tsx
+// app/blog/[slug]/page.tsx
+import { Metadata } from "next";
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}): Promise<Metadata> {
+  const { slug } = await params;
+  const post = await fetch(`https://api.example.com/posts/${slug}`).then((r) =>
+    r.json()
+  );
+
+  return {
+    title: post.title,
+    description: post.excerpt,
+    openGraph: {
+      title: post.title,
+      images: [post.coverImage],
+    },
+  };
+}
+
+export async function generateStaticParams() {
+  const posts = await fetch("https://api.example.com/posts").then((r) =>
+    r.json()
+  );
+  return posts.map((p: { slug: string }) => ({ slug: p.slug }));
+}
+
+export default async function BlogPost({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}) {
+  const { slug } = await params;
+  const post = await fetch(`https://api.example.com/posts/${slug}`).then((r) =>
+    r.json()
+  );
+
+  return (
+    <article>
+      <h1>{post.title}</h1>
+      <p>{post.content}</p>
+    </article>
+  );
+}
+```
+
+---
+
+## Advantages of Static Rendering
+
+| Benefit             | Description                                        |
+| ------------------- | -------------------------------------------------- |
+| **Performance**     | Pages are pre-built HTML — instant delivery         |
+| **CDN Caching**     | Static files can be cached globally at the edge     |
+| **SEO**             | Full HTML available for crawlers immediately         |
+| **Cost**            | No server compute needed per request                |
+| **Reliability**     | No runtime failures — pages always available         |
+
+---
+
+## Key Takeaways
+
+> [!summary]
+> - Static rendering is the **default** in Next.js App Router
+> - Use `generateStaticParams` to pre-render **dynamic routes** at build time
+> - `dynamicParams` controls whether unlisted paths are rendered on-demand or return 404
+> - `fetch()` with `cache: 'force-cache'` (default) enables static data fetching
+> - Static pages are identified with `○` or `●` in `next build` output
+> - Combine with **ISR** (`revalidate`) for pages that need periodic updates
+> - This is the **fastest** rendering strategy — use it whenever possible
